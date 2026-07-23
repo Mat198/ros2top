@@ -8,6 +8,7 @@ import psutil
 from typing import Dict, List, Optional, NamedTuple, Tuple
 from .ros2_utils import is_ros2_available, check_ros2_environment
 from .gpu_monitor import GPUMonitor
+from .temperature import TemperatureMonitor
 from .ros_discovery import discover_ros2_processes, invalidate_cache as invalidate_discovery_cache
 
 
@@ -32,13 +33,22 @@ class NodeMonitor:
         self.processes: Dict[str, psutil.Process] = {}
         self.cores = psutil.cpu_count()
         self.gpu_monitor = GPUMonitor()
+        self.temperature_monitor = TemperatureMonitor()
 
         # Check ROS2 availability
         self.ros2_available = is_ros2_available()
-    
+
     def cleanup(self):
-        """Cleanup resources"""
-        pass
+        """Cleanup resources.
+
+        This is the teardown path that actually runs (main.py calls it in its
+        finally block), so it must release the GPU/jtop resources.
+        """
+        self.shutdown()
+
+    def get_temperatures(self) -> List[dict]:
+        """Host temperature sensors: [{label, current, high, critical}, ...]."""
+        return self.temperature_monitor.get_temperatures()
         
     def is_ros2_available(self) -> bool:
         """Check if ROS2 is available"""
@@ -252,6 +262,9 @@ class NodeMonitor:
         """Clean shutdown of monitoring"""
         self.processes.clear()
         self.gpu_monitor.shutdown()
+        # Stop the shared jtop background thread, if any (Jetson only).
+        from . import jetson
+        jetson.close_jtop()
     
     def get_system_info(self) -> Dict[str, str]:
         """Get system information"""

@@ -33,6 +33,9 @@ dependencies = [
   "textual>=1.0",
 ]
 
+[project.optional-dependencies]
+jetson = ["jetson-stats>=4.0.0"]
+
 [project.scripts]
 ros2top = "ros2top.main:main"
 

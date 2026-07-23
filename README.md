@@ -6,14 +6,13 @@ A real-time monitor for ROS2 nodes showing CPU, RAM, and GPU usage - like `htop`
 
 ## Features
 
-- 🔍 **Real-time monitoring** of all ROS2 nodes
-- 💻 **CPU usage** tracking per node
-- 🧠 **RAM usage** monitoring
-- 🎮 **GPU usage** tracking (NVIDIA GPUs via NVML)
-- 🖥️ **Terminal-based interface** using curses
-- 🔄 **Auto-refresh** with configurable intervals
-- 🏷️ **Process tree awareness** (includes child processes)
-- 📝 **Node registration API** for reliable node-to-monitor communication
+- 🔍 **Automatic discovery** of all running ROS2 nodes — no code changes needed
+- 💻 **CPU** and 🧠 **RAM** usage tracked per node (process-tree aware)
+- 🎮 **GPU usage** (NVIDIA desktop via NVML; **Jetson** via jtop — aggregate only)
+- 🌡️ **Temperature** monitoring (CPU / GPU / thermal zones)
+- 🖥️ **Modern terminal UI** ([Textual](https://textual.textualize.io/)):
+  sortable columns, full scrolling, mouse support, kill dialog
+- 🔄 **Auto-refresh** with configurable interval
 
 ## Installation
 
@@ -31,10 +30,25 @@ cd ros2top
 pip install -e .
 ```
 
+### On NVIDIA Jetson
+
+For GPU/temperature monitoring on Jetson, install the optional `jetson` extra,
+which pulls in [jetson-stats](https://github.com/rbonghi/jetson_stats). It
+requires `sudo` and a running `jtop.service`:
+
+```bash
+sudo pip install -U jetson-stats     # installs and enables jtop.service
+pip install -e '.[jetson]'
+```
+
+Note: on Jetson, GPU usage is **aggregate only** (Tegra exposes no per-process
+GPU accounting), so per-node GPU columns show `--`.
+
 ## Requirements
 
 - Python 3.9+
 - NVIDIA drivers (for GPU monitoring on desktop/discrete GPUs)
+- NVIDIA Jetson: `jetson-stats` / `jtop.service` (via the `[jetson]` extra)
 
 ### Python Dependencies
 

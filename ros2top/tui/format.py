@@ -8,6 +8,10 @@ from rich.text import Text
 USAGE_HIGH = 80.0
 USAGE_MED = 50.0
 
+# Temperature thresholds (absolute degrees Celsius).
+TEMP_HIGH = 85.0
+TEMP_MED = 70.0
+
 
 def format_uptime(uptime_seconds: float) -> str:
     """Format a duration in seconds as ``DDd:HHh:MMm:SSs`` (trimmed).
@@ -51,6 +55,15 @@ def usage_color(percent: float) -> str:
 def usage_text(value: float, suffix: str = "") -> Text:
     """A Rich ``Text`` for a usage value, colored by threshold."""
     return Text(f"{value:.1f}{suffix}", style=usage_color(value))
+
+
+def temp_color(celsius: float) -> str:
+    """Rich color name for a temperature in degrees Celsius."""
+    if celsius >= TEMP_HIGH:
+        return "red"
+    if celsius >= TEMP_MED:
+        return "yellow"
+    return "green"
 
 
 def bar(percent: float, width: int = 20) -> Text:

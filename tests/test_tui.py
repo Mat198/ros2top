@@ -27,11 +27,17 @@ def _node(name, pid, cpu, ram, gpu_util=0.0, gpu_id=-1):
     )
 
 
-def _make_monitor(nodes):
+def _make_monitor(nodes, gpu=False, temps=None):
     monitor = MagicMock()
     monitor.get_node_info_list.return_value = nodes
-    monitor.is_gpu_available.return_value = False
-    monitor.get_gpu_count.return_value = 0
+    monitor.is_gpu_available.return_value = gpu
+    monitor.get_gpu_count.return_value = 1 if gpu else 0
+    monitor.get_gpu_info.return_value = {
+        'name': 'Test GPU', 'memory_total_mb': 4096, 'memory_used_mb': 512,
+        'memory_free_mb': 3584, 'utilization_gpu': 30, 'utilization_memory': 12,
+        'temperature_c': 58.0,
+    } if gpu else None
+    monitor.get_temperatures.return_value = temps if temps is not None else []
     monitor.update_nodes.return_value = True
     return monitor
 
@@ -105,6 +111,20 @@ class TestTui(unittest.TestCase):
             await pilot.press('r')     # force refresh re-populates the table
             self.assertEqual(app._row_keys[app.table.cursor_row], '/charlie:30')
         self._run(body)
+
+    def test_mounts_with_gpu_and_temperatures(self):
+        """System panel renders without error when GPU + temps are present."""
+        temps = [
+            {'label': 'coretemp Core 0', 'current': 57.0, 'high': 90.0, 'critical': 100.0},
+            {'label': 'nvme', 'current': 45.0, 'high': None, 'critical': None},
+        ]
+
+        async def runner():
+            app = Ros2TopApp(_make_monitor(list(NODES), gpu=True, temps=temps), interval=10.0)
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                self.assertEqual(app.table.row_count, 3)
+        asyncio.run(runner())
 
 
 if __name__ == '__main__':

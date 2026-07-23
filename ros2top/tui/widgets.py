@@ -6,7 +6,7 @@ from rich.table import Table
 from rich.text import Text
 from textual.widgets import Static
 
-from .format import bar, usage_color
+from .format import bar, temp_color, usage_color
 
 
 class SystemPanel(Static):
@@ -62,6 +62,7 @@ class SystemPanel(Static):
             renderables.append(ram_line)
 
         # --- GPU ---
+        gpu_temp = None
         if monitor.is_gpu_available():
             for gpu_id in range(monitor.get_gpu_count()):
                 info = monitor.get_gpu_info(gpu_id)
@@ -72,17 +73,65 @@ class SystemPanel(Static):
                 total = info.get("memory_total_mb", 0)
                 mem_pct = (used / total * 100.0) if total else 0.0
                 name = info.get("name", f"GPU{gpu_id}")
-                gpu_line = Text.assemble(
+                parts = [
                     (f"GPU{gpu_id} ", "bold"),
                     bar(util, 20),
                     (f" {util:4.0f}%  ", usage_color(util)),
                     bar(mem_pct, 12),
                     (f" {used}/{total} MB  ", usage_color(mem_pct)),
                     (name, "dim"),
-                )
-                renderables.append(gpu_line)
+                ]
+                temp_c = info.get("temperature_c")
+                if temp_c is not None:
+                    gpu_temp = temp_c if gpu_temp is None else max(gpu_temp, temp_c)
+                    parts.append((f"  {temp_c:.0f}°C", temp_color(temp_c)))
+                renderables.append(Text.assemble(*parts))
+
+        # --- Temperatures (compact summary line) ---
+        if sample_cpu:
+            temp_line = self._temperature_line(monitor, gpu_temp)
+            if temp_line is not None:
+                renderables.append(temp_line)
 
         if not renderables:
             renderables.append(Text("(paused)", style="dim"))
 
         return Group(*renderables)
+
+    def _temperature_line(self, monitor, gpu_temp):
+        """One compact line: CPU / GPU / hottest zone, color-coded.
+
+        Returns None when no temperature data is available.
+        """
+        try:
+            temps = monitor.get_temperatures()
+        except Exception:
+            temps = []
+
+        cpu_temp = None
+        for entry in temps:
+            label = entry.get("label", "").lower()
+            if any(tag in label for tag in ("cpu", "core", "package", "tdie", "k10temp")):
+                cpu_temp = entry.get("current")
+                break
+
+        hottest = None
+        for entry in temps:
+            current = entry.get("current")
+            if current is None:
+                continue
+            if hottest is None or current > hottest[1]:
+                hottest = (entry.get("label", "?"), current)
+
+        if cpu_temp is None and gpu_temp is None and hottest is None:
+            return None
+
+        parts = [("TEMP ", "bold")]
+        if cpu_temp is not None:
+            parts.append((f" CPU {cpu_temp:.0f}°C", temp_color(cpu_temp)))
+        if gpu_temp is not None:
+            parts.append((f"  GPU {gpu_temp:.0f}°C", temp_color(gpu_temp)))
+        if hottest is not None:
+            parts.append((f"  hottest {hottest[0]} {hottest[1]:.0f}°C",
+                          temp_color(hottest[1])))
+        return Text.assemble(*parts)
