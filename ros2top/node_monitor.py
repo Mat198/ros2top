@@ -6,9 +6,9 @@ Core node monitoring functionality
 import time
 import psutil
 from typing import Dict, List, Optional, NamedTuple, Tuple
-from .ros2_utils import is_ros2_available, get_ros2_nodes_with_pids, check_ros2_environment
+from .ros2_utils import is_ros2_available, check_ros2_environment
 from .gpu_monitor import GPUMonitor
-from .node_registry import get_registered_nodes, get_registered_node_info
+from .ros_discovery import discover_ros2_processes, invalidate_cache as invalidate_discovery_cache
 
 
 class NodeInfo(NamedTuple):
@@ -32,7 +32,7 @@ class NodeMonitor:
         self.processes: Dict[str, psutil.Process] = {}
         self.cores = psutil.cpu_count()
         self.gpu_monitor = GPUMonitor()
-        
+
         # Check ROS2 availability
         self.ros2_available = is_ros2_available()
     
@@ -51,6 +51,10 @@ class NodeMonitor:
     def get_gpu_count(self) -> int:
         """Get number of available GPUs"""
         return self.gpu_monitor.get_gpu_count()
+
+    def get_gpu_info(self, device_id: int):
+        """Get detailed info for a GPU device (name, memory, utilization)."""
+        return self.gpu_monitor.get_gpu_info(device_id)
     
     def update_nodes(self) -> bool:
         """
@@ -80,29 +84,11 @@ class NodeMonitor:
             return False
     
     def _get_all_processes_to_monitor(self) -> List[Tuple[str, int]]:
-        """Get all processes to monitor (primarily from registry, optionally including ROS2 nodes)"""
-        all_processes = []
-        
-        # Primary source: registered processes
+        """Get all ROS2 node processes to monitor via auto-discovery."""
         try:
-            registered_nodes = get_registered_nodes()
-            all_processes.extend(registered_nodes)
+            return discover_ros2_processes()
         except Exception:
-            pass
-        
-        # Secondary source: ROS2 nodes (if available and not already in registry)
-        if self.ros2_available:
-            try:
-                ros2_nodes = get_ros2_nodes_with_pids()
-                # Only add ROS2 nodes that aren't already registered
-                registered_names = {name for name, pid in all_processes}
-                for name, pid in ros2_nodes:
-                    if name not in registered_names:
-                        all_processes.append((name, pid))
-            except Exception:
-                pass
-            
-        return all_processes
+            return []
     
     def _remove_dead_nodes(self, current_nodes: List[str]):
         """Remove processes for nodes that no longer exist"""
@@ -193,16 +179,7 @@ class NodeMonitor:
         return node_infos
     
     def _get_process_start_time(self, node_name: str, process: psutil.Process) -> float:
-        """Get process start time, preferring registry registration time"""
-        try:
-            # First try to get registration time from registry
-            registry_info = get_registered_node_info(node_name)
-            if registry_info and 'registration_time' in registry_info:
-                return registry_info['registration_time']
-        except Exception:
-            pass
-        
-        # Fall back to psutil create_time
+        """Get the process start time (Unix timestamp)."""
         try:
             return process.create_time()
         except Exception:
@@ -216,6 +193,7 @@ class NodeMonitor:
     def force_refresh(self):
         """Force refresh of node list on next update"""
         self.last_refresh = 0.0
+        invalidate_discovery_cache()
     
     def kill_process(self, node_name: str, pid: int = None, force: bool = False) -> bool:
         """

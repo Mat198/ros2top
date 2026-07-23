@@ -33,24 +33,20 @@ pip install -e .
 
 ## Requirements
 
-- Python 3.8+
-- NVIDIA drivers (for GPU monitoring)
+- Python 3.9+
+- NVIDIA drivers (for GPU monitoring on desktop/discrete GPUs)
 
 ### Python Dependencies
 
 - `psutil>=5.8.0`
 - `pynvml>=11.0.0`
-
-### CPP Dependencies
-
-- [nlohmann json](https://github.com/nlohmann/json) installed from source.
+- `textual>=1.0`
 
 ## Usage
 
 ### Examples
 
-- **[Python Example](examples/python/README.md)**: Complete ROS2 Python node with ros2top integration
-- **[C++ Example](examples/cpp/README.md)**: Complete ROS2 C++ package with ros2top integration
+- **[Python Example](examples/python/README.md)**: A ROS2 node you can run to see it auto-discovered by ros2top
 
 ### Basic Usage
 
@@ -59,11 +55,18 @@ pip install -e .
 ros2top
 ```
 
+By default, `ros2top` **auto-discovers** every ROS2 node already running on
+the machine (owned by the current user) with no code changes required. Nodes
+that opt into the [registration API](#node-registration-api) are shown with
+richer metadata and take precedence. Use `--no-discovery` to show only
+registered nodes.
+
 ### Command Line Options
 
 ```bash
 ros2top --help                # Show help
 ros2top --refresh 2          # Refresh every 2 seconds (default: 5)
+ros2top --no-discovery       # Only show nodes registered via the API
 ros2top --version           # Show version
 ```
 
@@ -124,7 +127,15 @@ ros2top --refresh 2
 
 ## How It Works
 
-1. **Node Registartion**: Every node registers its name and PID at startup with ros2top.
+1. **Node Discovery**: Two complementary sources are merged:
+   - _Auto-discovery_ (default): scans processes owned by the current user and
+     identifies ROS2 nodes by the `rmw`/`rcl` shared libraries every node
+     loads. The node name is derived best-effort from the process command line
+     (an explicit `__node:=` remap when present, otherwise the script or
+     executable name). `ros2 launch` orchestrators and the ROS2 CLI daemon are
+     excluded.
+   - _Registration API_: nodes that call `register_node()` provide an exact
+     name and PID plus extra metadata, and take precedence over discovery.
 2. **Resource Monitoring**: Uses `psutil` for CPU/RAM and `pynvml` for GPU metrics.
 3. **Display**: Curses-based terminal interface for real-time updates.
 
@@ -173,28 +184,22 @@ ros2top/
 │   ├── __init__.py         # Package initialization and public API
 │   ├── main.py             # CLI entry point
 │   ├── node_monitor.py     # Core monitoring logic
-│   ├── node_registry.py    # Node registration system
+│   ├── ros_discovery.py    # Auto-discovery of running ROS2 nodes
 │   ├── gpu_monitor.py      # GPU monitoring
 │   ├── ros2_utils.py       # ROS2 utilities
-│   └── ui/                 # User interface components
-│       ├── __init__.py
-│       ├── terminal_ui.py  # Main curses interface
-│       ├── components.py   # UI components
-│       └── layout.py       # UI layout management
-├── include/                # C++ headers
-│   └── ros2top/
-│       └── ros2top.hpp     # C++ API for node registration
-├── examples/               # Example integrations
-│   ├── python/             # Python examples
-│   │   ├── README.md
-│   │   └── example_node.py
-│   └── cpp/                # C++ examples
+│   └── tui/                # Textual terminal UI
+│       ├── app.py          # Textual App (node table, sorting, controls)
+│       ├── widgets.py      # System-overview panel
+│       ├── kill_dialog.py  # Kill confirmation modal
+│       ├── format.py       # Formatting helpers
+│       └── ros2top.tcss    # UI stylesheet
+├── examples/               # Example nodes
+│   └── python/
 │       ├── README.md
-│       └── example_monitored_node/  # Complete ROS2 package
+│       └── example_node.py
 ├── tests/                  # Test suite
 │   ├── __init__.py
 │   └── test_ros2top.py
-├── cmake/                  # CMake configuration
 ├── pyproject.toml          # Python build configuration
 ├── requirements.txt        # Python dependencies
 ├── LICENSE                 # MIT license
@@ -214,6 +219,14 @@ ros2top/
 MIT License - see [LICENSE](LICENSE) file for details.
 
 ## Changelog
+
+### v1.0.0
+
+- New [Textual](https://textual.textualize.io/) UI: sortable columns
+  (CPU/RAM/GPU/name/PID), full scrolling, mouse support, modal kill dialog.
+- Auto-discovery is now the sole node source; the JSON node registry and the
+  C++/Python registration API have been removed.
+- Requires Python 3.9+.
 
 ### v0.1.3
 
@@ -248,77 +261,15 @@ MIT License - see [LICENSE](LICENSE) file for details.
 - Built for the ROS2 community
 - Uses `psutil` for system monitoring and `pynvml` for GPU monitoring
 
-## Node Registration API
-
-For the most reliable monitoring, ROS2 nodes can register themselves with `ros2top`. This is especially useful for:
-
-- Multiple nodes running in the same Python process
-- Complex applications where automatic detection might miss some nodes
-- Getting additional metadata about nodes
-
-### Basic Registration
-
-```python
-import ros2top
-
-# Register your node (call this once when your node starts)
-ros2top.register_node('/my_node_name')
-
-# Send periodic heartbeats (optional, but recommended)
-ros2top.heartbeat('/my_node_name')
-
-# Unregister when shutting down (optional, automatic cleanup on process exit)
-ros2top.unregister_node('/my_node_name')
-```
-
-### Advanced Registration with Metadata
-
-```python
-import ros2top
-
-# Register with additional information
-ros2top.register_node('/camera_processor', {
-    'description': 'Processes camera feed for object detection',
-    'type': 'vision_processor',
-    'input_topics': ['/camera/image_raw'],
-    'output_topics': ['/detected_objects'],
-    'framerate': 30
-})
-
-# In your main loop, send heartbeats every few seconds
-ros2top.heartbeat('/camera_processor')
-```
-
 ## Node Detection
 
-`ros2top` uses a **node registration system** for reliable node detection:
+`ros2top` **auto-discovers** running ROS2 nodes — no code changes or
+registration needed. It scans processes owned by the current user and
+identifies ROS2 nodes by the `rmw`/`rcl` shared libraries every node loads
+(works for both C++ `rclcpp` and Python `rclpy` nodes). Each row is named
+best-effort from the process command line (an explicit `__node:=` remap when
+present, otherwise the script or executable name). `ros2 launch` orchestrators
+and the ROS2 CLI daemon are excluded.
 
-### Primary Method: Node Registration API
-
-The most reliable way is for ROS2 nodes to explicitly register themselves:
-
-```python
-import ros2top
-
-# Register your node
-ros2top.register_node('/my_node', {'description': 'My awesome node'})
-
-# Send periodic heartbeats (recommended)
-ros2top.heartbeat('/my_node')
-
-# Unregister when shutting down (optional - automatic cleanup on exit)
-ros2top.unregister_node('/my_node')
-```
-
-### Automatic Cleanup
-
-- Nodes are automatically unregistered when the process exits
-- Stale registrations are cleaned up periodically
-- Registry is stored in `~/.ros2top/registry/`
-
-### Benefits of Registration API
-
-- **Reliable**: No dependency on tracing or process matching
-- **Fast**: Instant node detection without scanning
-- **Accurate**: Direct PID mapping from the registering process
-- **Simple**: Works with any ROS2 node type (Python, C++, etc.)
+Just run your nodes and launch `ros2top`. Press `r` to force an immediate
+rescan.

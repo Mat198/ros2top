@@ -1,60 +1,22 @@
 #!/usr/bin/env python3
 """
-Simplified ROS2 utilities using node registry as primary source
+ROS2 environment helpers.
 """
 
 import subprocess
-from typing import List, Tuple, Optional, Dict
-from .node_registry import get_registered_nodes, cleanup_stale_registrations
+from typing import Dict
 
 
 def is_ros2_available() -> bool:
     """Check if ROS2 is available in the environment"""
     try:
-        result = subprocess.run(['ros2', '--help'], 
-                              capture_output=True, 
-                              text=True, 
+        result = subprocess.run(['ros2', '--help'],
+                              capture_output=True,
+                              text=True,
                               timeout=5)
         return result.returncode == 0
     except (subprocess.TimeoutExpired, FileNotFoundError):
         return False
-
-
-def get_ros2_nodes() -> List[str]:
-    """Get list of ROS2 node names from the registry"""
-    try:
-        cleanup_stale_registrations()
-        registered_nodes = get_registered_nodes()
-        return [node_name for node_name, _ in registered_nodes]
-    except Exception:
-        return []
-
-
-def get_node_pid(node_name: str) -> Optional[int]:
-    """Get PID for a specific ROS2 node from the registry"""
-    try:
-        cleanup_stale_registrations()
-        registered_nodes = get_registered_nodes()
-        for name, pid in registered_nodes:
-            if name == node_name:
-                return pid
-        return None
-    except Exception:
-        return None
-
-
-def get_ros2_nodes_with_pids() -> List[Tuple[str, int]]:
-    """
-    Get list of ROS2 nodes with their PIDs from the registry
-    
-    Returns:
-        List of tuples: (node_name, pid)
-    """
-    try:
-        cleanup_stale_registrations()
-        return get_registered_nodes()
-    except Exception:
-        return []
 
 
 def check_ros2_environment() -> Dict[str, str]:

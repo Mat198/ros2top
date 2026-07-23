@@ -7,7 +7,7 @@ name = "ros2top"
 dynamic = ["version"]
 description = "A real-time process monitor with support for ROS2 nodes, showing CPU, RAM, and GPU usage"
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.9"
 license = "MIT"
 authors = [
   { name = "Ahmed Radwan", email = "ahmed.ali.radwan94@gmail.com" },
@@ -19,7 +19,6 @@ classifiers = [
   "Intended Audience :: System Administrators",
   "Operating System :: OS Independent",
   "Programming Language :: Python :: 3",
-  "Programming Language :: Python :: 3.8",
   "Programming Language :: Python :: 3.9",
   "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
@@ -31,6 +30,7 @@ classifiers = [
 dependencies = [
   "psutil>=5.8.0",
   "pynvml>=11.0.0",
+  "textual>=1.0",
 ]
 
 [project.scripts]
@@ -46,9 +46,7 @@ version = { attr = "ros2top.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["ros2top*"]
-exclude = ["cmake*", "include*", "tests*", "build*"]
+exclude = ["tests*", "build*"]
 
-# Data-file declarations (optional): include headers and cmake scripts
-[tool.setuptools.data-files]
-"include/ros2top" = ["include/ros2top/*.hpp"]
-"share/ros2top/cmake" = ["cmake/*.cmake"]
+[tool.setuptools.package-data]
+ros2top = ["tui/*.tcss"]
