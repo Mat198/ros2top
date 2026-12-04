@@ -15,9 +15,10 @@ the process command line.
 """
 
 import os
+import re
 import time
 import psutil
-from typing import List, Tuple, Optional
+from typing import Dict, List, Tuple, Optional
 
 
 # Substrings in a process's memory map that identify it as a ROS2 participant.
@@ -25,33 +26,41 @@ from typing import List, Tuple, Optional
 # ships ``librcl``; both are loaded by C++ and Python nodes alike.
 _ROS2_LIB_MARKERS = ('librmw', '/librcl')
 
-# Discovery is relatively expensive (it stats every process owned by the
-# current user), so results are cached and only refreshed every few seconds,
-# independently of the much faster CPU-sampling refresh interval.
+# Discovery is relatively expensive (it inspects every process on the host,
+# including those inside containers), so results are cached and only
+# refreshed every few seconds, independently of the much faster CPU-sampling
+# refresh interval.
 _CACHE_TTL = 3.0
 
 _cache: List[Tuple[str, int]] = []
 _cache_time: float = 0.0
-_current_username: Optional[str] = None
+
+# Per-process "is this a ROS2 node?" verdicts, keyed by (pid, create_time) so a
+# recycled PID is never confused with the process that previously held it.
+# This keeps the periodic full scan cheap on small CPUs (e.g. Jetson): each
+# process's /proc/<pid>/maps is read at most once instead of every scan.
+_verdicts: Dict[Tuple[int, float], bool] = {}
+
+# rclpy loads its rmw/rcl libraries a moment *after* the Python interpreter
+# starts, so a "not ROS" verdict is only trusted (cached) once a process is at
+# least this old. Positive verdicts are cached immediately.
+_NEGATIVE_VERDICT_MIN_AGE = 10.0
+
+# An ament-installed node executable: <prefix>/lib/<package>/<executable>,
+# where <prefix> is /opt/ros/<distro> or a workspace install dir (isolated
+# "install/<pkg>" or merged "install"). The ros2 CLI lives in .../bin/ and so
+# does not match.
+_AMENT_EXECUTABLE_RE = re.compile(r'(/opt/ros/[^/]+|/install(/[^/]+)?)/lib/[^/]+/[^/]+$')
 
 
-def _get_current_username() -> Optional[str]:
-    """Cache the current user's name so we only inspect our own processes."""
-    global _current_username
-    if _current_username is None:
-        try:
-            _current_username = psutil.Process().username()
-        except Exception:
-            _current_username = ''
-    return _current_username or None
+def _is_ros2_process(pid: int) -> Optional[bool]:
+    """Check ``/proc/<pid>/maps`` for an rmw/rcl library (Linux only).
 
-
-def _is_ros2_process(pid: int) -> bool:
-    """Return True if the process has an rmw/rcl library mapped (Linux only).
-
-    Reads ``/proc/<pid>/maps`` line by line and stops at the first match, so
-    genuine ROS2 processes are identified cheaply. Non-ROS processes require
-    reading the whole (usually small) maps file, which is still fast.
+    Returns:
+        True if a ROS2 library is mapped, False if the maps file was read and
+        has none, or None if it could not be read. Reading another user's
+        maps needs ptrace permission, so a non-root ros2top gets None for
+        root-owned processes -- typically nodes running inside containers.
     """
     try:
         with open(f'/proc/{pid}/maps', 'r') as f:
@@ -59,9 +68,30 @@ def _is_ros2_process(pid: int) -> bool:
                 for marker in _ROS2_LIB_MARKERS:
                     if marker in line:
                         return True
-    except (FileNotFoundError, ProcessLookupError, PermissionError, OSError):
-        pass
+    except PermissionError:
+        return None
+    except (FileNotFoundError, ProcessLookupError, OSError):
+        return False
     return False
+
+
+def _looks_like_ros2_cmdline(cmdline: List[str]) -> bool:
+    """Heuristic ROS2 check from the (world-readable) command line.
+
+    Used only when ``/proc/<pid>/maps`` cannot be read. Matches processes whose
+    executable -- or, for Python nodes, the script run by the interpreter -- is
+    an ament-installed node executable (``.../lib/<package>/<executable>``).
+    """
+    if not cmdline:
+        return False
+    candidates = [cmdline[0]]
+    if _is_python_interpreter(cmdline[0]):
+        for token in cmdline[1:]:
+            if token.startswith('-'):
+                continue  # interpreter flag (e.g. -u)
+            candidates.append(token)
+            break
+    return any(_AMENT_EXECUTABLE_RE.search(c) for c in candidates)
 
 
 def _is_python_interpreter(path: str) -> bool:
@@ -120,12 +150,40 @@ def _is_launch_process(cmdline: List[str]) -> bool:
     return False
 
 
+def _classify(pid: int, cmdline: List[str], create_time: Optional[float],
+              now: float) -> bool:
+    """Decide whether a process is a ROS2 node, using the verdict cache."""
+    key = (pid, create_time or 0.0)
+    cached = _verdicts.get(key)
+    if cached is not None:
+        return cached
+
+    # 1. A "--ros-args" block is a strong ROS2 signal and lets us skip
+    #    reading /proc maps for launched nodes.
+    if '--ros-args' in cmdline:
+        verdict = True
+    else:
+        # 2. Authoritative when readable (always, when ros2top runs as root).
+        verdict = _is_ros2_process(pid)
+        # 3. Maps unreadable (another user's process, e.g. a root container):
+        #    fall back to the command line.
+        if verdict is None:
+            verdict = _looks_like_ros2_cmdline(cmdline)
+
+    old_enough = create_time is not None and now - create_time >= _NEGATIVE_VERDICT_MIN_AGE
+    if verdict or old_enough:
+        _verdicts[key] = verdict
+    return verdict
+
+
 def discover_ros2_processes(exclude_pids: Optional[set] = None) -> List[Tuple[str, int]]:
-    """Discover running ROS2 node processes owned by the current user.
+    """Discover running ROS2 node processes on the host.
+
+    All users' processes are inspected, so nodes running inside containers
+    (usually as root) are found as well as the current user's own nodes.
 
     Args:
-        exclude_pids: PIDs to skip (e.g. already covered by the registry, or
-            ros2top's own PID).
+        exclude_pids: PIDs to skip (e.g. ros2top's own PID).
 
     Returns:
         List of ``(node_name, pid)`` tuples. Results are cached for a few
@@ -137,11 +195,11 @@ def discover_ros2_processes(exclude_pids: Optional[set] = None) -> List[Tuple[st
     if now - _cache_time < _CACHE_TTL and _cache_time > 0.0:
         return _filter_excluded(_cache, exclude_pids)
 
-    username = _get_current_username()
     own_pid = os.getpid()
     discovered: List[Tuple[str, int]] = []
+    live_keys = set()
 
-    for proc in psutil.process_iter(['pid', 'name', 'cmdline', 'exe', 'username']):
+    for proc in psutil.process_iter(['pid', 'name', 'cmdline', 'exe', 'create_time']):
         try:
             info = proc.info
             pid = info['pid']
@@ -149,15 +207,13 @@ def discover_ros2_processes(exclude_pids: Optional[set] = None) -> List[Tuple[st
             if pid == own_pid:
                 continue
 
-            # Only inspect our own processes: avoids AccessDenied noise and
-            # keeps the scan scoped to nodes this user is running.
-            if username is not None and info.get('username') != username:
-                continue
-
             cmdline = info.get('cmdline') or []
             if not cmdline:
                 # Kernel threads and the like have no command line.
                 continue
+
+            create_time = info.get('create_time')
+            live_keys.add((pid, create_time or 0.0))
 
             # Don't monitor ros2top itself or the ROS2 CLI daemon.
             joined = ' '.join(cmdline)
@@ -170,10 +226,7 @@ def discover_ros2_processes(exclude_pids: Optional[set] = None) -> List[Tuple[st
             if _is_launch_process(cmdline):
                 continue
 
-            # Fast path: a "--ros-args" block is a strong ROS2 signal and lets
-            # us skip reading /proc maps for launched nodes.
-            is_ros = '--ros-args' in cmdline or _is_ros2_process(pid)
-            if not is_ros:
+            if not _classify(pid, cmdline, create_time, now):
                 continue
 
             name = _derive_name(cmdline, info.get('exe'))
@@ -183,6 +236,10 @@ def discover_ros2_processes(exclude_pids: Optional[set] = None) -> List[Tuple[st
             continue
         except Exception:
             continue
+
+    # Forget verdicts for processes that no longer exist.
+    for key in [k for k in _verdicts if k not in live_keys]:
+        del _verdicts[key]
 
     _cache = discovered
     _cache_time = now

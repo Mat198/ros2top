@@ -205,6 +205,7 @@ class TestKillProcess(unittest.TestCase):
         result = self.monitor.kill_process("/test_node")
 
         self.assertFalse(result)
+        self.assertEqual(self.monitor.last_kill_error, "permission denied")
 
 
 class TestRosDiscovery(unittest.TestCase):
@@ -250,6 +251,99 @@ class TestRosDiscovery(unittest.TestCase):
              patch.object(ros_discovery, '_cache_time', 1e18):
             result = ros_discovery.discover_ros2_processes(exclude_pids={222})
         self.assertEqual(result, [('/a', 111)])
+
+
+def _fake_proc(pid, cmdline, create_time, username='root'):
+    proc = MagicMock()
+    proc.info = {'pid': pid, 'name': os.path.basename(cmdline[0]),
+                 'cmdline': cmdline, 'exe': None, 'create_time': create_time,
+                 'username': username}
+    return proc
+
+
+class TestContainerDiscovery(unittest.TestCase):
+    """Discovery of nodes owned by other users (e.g. root inside containers)"""
+
+    def setUp(self):
+        from ros2top import ros_discovery
+        self.rd = ros_discovery
+        ros_discovery._verdicts.clear()
+        ros_discovery.invalidate_cache()
+        self.addCleanup(ros_discovery._verdicts.clear)
+        self.addCleanup(ros_discovery.invalidate_cache)
+
+    def _discover(self, procs, maps_result):
+        self.rd.invalidate_cache()
+        with patch.object(self.rd.psutil, 'process_iter', return_value=procs), \
+             patch.object(self.rd, '_is_ros2_process', return_value=maps_result) as maps:
+            return self.rd.discover_ros2_processes(), maps
+
+    def test_looks_like_ros2_cmdline(self):
+        f = self.rd._looks_like_ros2_cmdline
+        self.assertTrue(f(['/opt/ros/humble/lib/demo_nodes_cpp/talker']))
+        self.assertTrue(f(['/ws/install/my_pkg/lib/my_pkg/driver']))
+        self.assertTrue(f(['/ws/install/lib/my_pkg/driver']))  # merged install
+        self.assertTrue(f(['/usr/bin/python3', '-u', '/ws/install/pkg/lib/pkg/planner']))
+        self.assertTrue(f(['/opt/ros/humble/lib/rclcpp_components/component_container']))
+        self.assertFalse(f(['/usr/bin/python3', '/opt/ros/humble/bin/ros2', 'launch', 'p', 'x.py']))
+        self.assertFalse(f(['/opt/ros/humble/bin/ros2']))
+        self.assertFalse(f(['/usr/bin/bash']))
+        self.assertFalse(f(['/usr/bin/python3', '/home/u/script.py']))
+        self.assertFalse(f([]))
+
+    def test_root_node_with_unreadable_maps_found_by_path(self):
+        procs = [_fake_proc(500, ['/opt/ros/humble/lib/demo_nodes_cpp/talker'], 1.0)]
+        result, _ = self._discover(procs, None)
+        self.assertEqual(result, [('/talker', 500)])
+
+    def test_root_non_ros_with_unreadable_maps_skipped(self):
+        procs = [_fake_proc(501, ['/usr/sbin/sshd', '-D'], 1.0)]
+        result, _ = self._discover(procs, None)
+        self.assertEqual(result, [])
+
+    def test_username_does_not_matter(self):
+        procs = [_fake_proc(502, ['/ws/install/p/lib/p/a', '--ros-args'], 1.0, 'root'),
+                 _fake_proc(503, ['/ws/install/p/lib/p/b', '--ros-args'], 1.0, 'someone')]
+        result, _ = self._discover(procs, None)
+        self.assertEqual(sorted(pid for _, pid in result), [502, 503])
+
+    def test_readable_maps_are_authoritative(self):
+        # An ament path whose maps were read and show no ROS libs is not a node.
+        procs = [_fake_proc(504, ['/opt/ros/humble/lib/pkg/not_a_node'], 1.0)]
+        result, _ = self._discover(procs, False)
+        self.assertEqual(result, [])
+
+    def test_verdict_cached_for_known_process(self):
+        procs = [_fake_proc(505, ['/usr/bin/python3', '/x/node.py'], 1.0)]
+        _, maps = self._discover(procs, True)
+        self.assertEqual(maps.call_count, 1)
+        _, maps = self._discover(procs, True)
+        self.assertEqual(maps.call_count, 0)  # positive verdict reused
+
+    def test_negative_verdict_not_cached_for_young_process(self):
+        import time
+        young = [_fake_proc(506, ['/usr/bin/python3', '/x/node.py'], time.time())]
+        _, maps = self._discover(young, False)
+        _, maps = self._discover(young, False)
+        self.assertEqual(maps.call_count, 1)  # re-checked: rclpy may still be loading
+
+        old = [_fake_proc(507, ['/usr/bin/python3', '/x/other.py'], 1.0)]
+        self._discover(old, False)
+        _, maps = self._discover(old, False)
+        self.assertEqual(maps.call_count, 0)  # old enough: "not ROS" is trusted
+
+    def test_verdicts_pruned_for_dead_processes(self):
+        procs = [_fake_proc(508, ['/usr/bin/python3', '/x/node.py'], 1.0)]
+        self._discover(procs, True)
+        self.assertIn((508, 1.0), self.rd._verdicts)
+        self._discover([], True)
+        self.assertNotIn((508, 1.0), self.rd._verdicts)
+
+    def test_node_info_container_defaults_to_host(self):
+        info = NodeInfo(name='/n', pid=1, cpu_percent=0.0, ram_mb=0.0,
+                        gpu_memory_mb=0, gpu_utilization=0.0, gpu_device_id=-1,
+                        start_time=0.0)
+        self.assertEqual(info.container, '')
 
 
 if __name__ == '__main__':

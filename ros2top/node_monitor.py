@@ -10,6 +10,7 @@ from .ros2_utils import is_ros2_available, check_ros2_environment
 from .gpu_monitor import GPUMonitor
 from .temperature import TemperatureMonitor
 from .ros_discovery import discover_ros2_processes, invalidate_cache as invalidate_discovery_cache
+from . import containers
 
 
 class NodeInfo(NamedTuple):
@@ -22,6 +23,7 @@ class NodeInfo(NamedTuple):
     gpu_utilization: float
     gpu_device_id: int
     start_time: float  # Unix timestamp
+    container: str = ""  # container name (or short ID); "" for host processes
 
 
 class NodeMonitor:
@@ -34,6 +36,8 @@ class NodeMonitor:
         self.cores = psutil.cpu_count()
         self.gpu_monitor = GPUMonitor()
         self.temperature_monitor = TemperatureMonitor()
+        # Why the last kill_process() call failed, if it did (for the UI).
+        self.last_kill_error: Optional[str] = None
 
         # Check ROS2 availability
         self.ros2_available = is_ros2_available()
@@ -137,6 +141,8 @@ class NodeMonitor:
         
         for node in nodes_to_remove:
             del self.processes[node]
+
+        containers.forget_dead({p.pid for p in self.processes.values()})
     
     def get_node_info_list(self) -> List[NodeInfo]:
         """
@@ -165,6 +171,9 @@ class NodeMonitor:
                 
                 # Get GPU usage
                 gpu_mem, gpu_util, gpu_id = self.gpu_monitor.get_gpu_usage(process.pid)
+
+                # Container the node runs in ("" for host processes)
+                container = containers.get_container(process.pid)
                 
                 node_info = NodeInfo(
                     name=node_name,
@@ -174,7 +183,8 @@ class NodeMonitor:
                     gpu_memory_mb=gpu_mem,
                     gpu_utilization=gpu_util,
                     gpu_device_id=gpu_id,
-                    start_time=start_time
+                    start_time=start_time,
+                    container=container.name if container else "",
                 )
                 
                 node_infos.append(node_info)
@@ -204,6 +214,7 @@ class NodeMonitor:
         """Force refresh of node list on next update"""
         self.last_refresh = 0.0
         invalidate_discovery_cache()
+        containers.clear_cache()
     
     def kill_process(self, node_name: str, pid: int = None, force: bool = False) -> bool:
         """
@@ -217,6 +228,8 @@ class NodeMonitor:
         Returns:
             True if kill was successful, False otherwise
         """
+        self.last_kill_error = None
+
         # Find the process to kill
         process_to_kill = None
         key_to_remove = None
@@ -236,6 +249,7 @@ class NodeMonitor:
                     break
         
         if process_to_kill is None:
+            self.last_kill_error = "not found"
             return False
             
         try:
@@ -255,7 +269,13 @@ class NodeMonitor:
                 
             return True
             
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
+        except psutil.AccessDenied:
+            # Typically a root-owned process (e.g. inside a container) while
+            # ros2top runs as a regular user.
+            self.last_kill_error = "permission denied"
+            return False
+        except psutil.NoSuchProcess:
+            self.last_kill_error = "no such process"
             return False
     
     def shutdown(self):
