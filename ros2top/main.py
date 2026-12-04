@@ -24,6 +24,7 @@ def create_argument_parser():
 Examples:
     ros2top                    # Run with default settings
     ros2top --refresh 2        # Refresh every 2 seconds
+    sudo ros2top               # Also inspect/kill root-owned container nodes
 
     Controls:
     q       - Quit
@@ -32,6 +33,7 @@ Examples:
     k       - Kill selected process
     c/m/g   - Sort by CPU / RAM / GPU
     n/P     - Sort by name / PID
+    v       - Group nodes by container (Enter on a group collapses it)
     +/-     - Faster / slower refresh
     """
     )

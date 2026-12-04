@@ -7,6 +7,8 @@ A real-time monitor for ROS2 nodes showing CPU, RAM, and GPU usage - like `htop`
 ## Features
 
 - 🔍 **Automatic discovery** of all running ROS2 nodes — no code changes needed
+- 🐳 **Docker / container aware**: finds nodes running inside containers and
+  shows which container each node is in, with an optional per-container view
 - 💻 **CPU** and 🧠 **RAM** usage tracked per node (process-tree aware)
 - 🎮 **GPU usage** (NVIDIA desktop via NVML; **Jetson** via jtop — aggregate only)
 - 🌡️ **Temperature** monitoring (CPU / GPU / thermal zones)
@@ -69,37 +71,34 @@ GPU accounting), so per-node GPU columns show `--`.
 ros2top
 ```
 
-By default, `ros2top` **auto-discovers** every ROS2 node already running on
-the machine (owned by the current user) with no code changes required. Nodes
-that opt into the [registration API](#node-registration-api) are shown with
-richer metadata and take precedence. Use `--no-discovery` to show only
-registered nodes.
+`ros2top` **auto-discovers** every ROS2 node already running on the machine,
+including nodes inside Docker containers, with no code changes required. See
+[Docker / containers](#docker--containers) for what running with or without
+`sudo` changes.
 
 ### Command Line Options
 
 ```bash
 ros2top --help                # Show help
-ros2top --refresh 2          # Refresh every 2 seconds (default: 5)
-ros2top --no-discovery       # Only show nodes registered via the API
-ros2top --version           # Show version
+ros2top --refresh 2          # Refresh every 2 seconds (default: 1)
+ros2top --version            # Show version
 ```
 
 ### Interactive Controls
 
-The enhanced terminal UI provides responsive and interactive controls:
-
-| Key        | Action                        |
-| ---------- | ----------------------------- |
-| `q` or `Q` | Quit application              |
-| `h` or `H` | Show help dialog              |
-| `r` or `R` | Force refresh node list       |
-| `p` or `P` | Pause/resume monitoring       |
-| `+` or `=` | Increase refresh rate         |
-| `-`        | Decrease refresh rate         |
-| `↑` / `↓`  | Navigate through nodes        |
-| `Tab`      | Cycle focus between UI panels |
-| `Space`    | Force immediate update        |
-| `Home/End` | Jump to first/last node       |
+| Key                 | Action                                     |
+| ------------------- | ------------------------------------------ |
+| `q`                 | Quit                                       |
+| `r`                 | Force refresh of the node list             |
+| `p`                 | Pause / resume                             |
+| `k`                 | Kill the selected node (with confirmation) |
+| `c` / `m` / `g`     | Sort by CPU / RAM / GPU (again to reverse) |
+| `n` / `P`           | Sort by name / PID                         |
+| `v`                 | Toggle the per-container (grouped) view    |
+| `Enter` on a group  | Collapse / expand that container group     |
+| `+` or `=` / `-`    | Faster / slower refresh                    |
+| `↑` / `↓`           | Move the selection                         |
+| Click a header      | Sort by that column                        |
 
 ## Terminal UI
 
@@ -123,13 +122,54 @@ The top panel shows real-time system information:
 
 | Column      | Description                                     |
 | ----------- | ----------------------------------------------- |
-| **Node**    | ROS2 node name                                  |
-| **PID**     | Process ID                                      |
+| **PID**       | Process ID (host PID, also for container nodes)   |
+| **Node**      | ROS2 node name                                  |
+| **Container** | Container name (or short ID); `host` otherwise  |
 | **%CPU**    | CPU usage percentage (normalized by core count) |
 | **RAM(MB)** | RAM usage in megabytes                          |
 | **GPU#**    | GPU device number (if using GPU)                |
 | **GPU%**    | GPU utilization percentage                      |
 | **GMEM**    | GPU memory usage in MB                          |
+
+## Docker / containers
+
+Nodes running inside containers are discovered automatically: container
+processes are visible from the host, so `ros2top` runs **on the host** and
+needs no changes inside the containers.
+
+- **Container column**: each node shows the container it runs in. The name is
+  read from the Docker daemon socket (`/var/run/docker.sock`, or `DOCKER_HOST`
+  when it is a `unix://` path), which needs root or membership in the `docker`
+  group; otherwise the 12-character container ID is shown. Docker, containerd,
+  Podman and Kubernetes containers are recognized, on cgroup v1 and v2.
+- **Per-container view**: press `v` to group the table by container. Each
+  group header shows the summed CPU, RAM and GPU memory of the ROS nodes in
+  that container; press `Enter` on a header to collapse or expand it.
+- **Running with `sudo`** gives the most reliable detection and lets you kill
+  container nodes. Containers usually run as root, and a regular user cannot
+  inspect root processes' loaded libraries or signal them. Without `sudo`,
+  root-owned nodes are still detected when they were started with
+  `--ros-args` (e.g. by `ros2 launch`) or from an ament executable path
+  (`/opt/ros/<distro>/lib/<pkg>/<exe>`, `<ws>/install/.../lib/<pkg>/<exe>`).
+  For a virtualenv install, call the venv's binary:
+
+  ```bash
+  sudo ~/ros2top/.venv/bin/ros2top
+  ```
+
+- **Jetson**: works the same on Jetson (JetPack 5 and 6). Per-node GPU columns
+  still show `--` (Tegra has no per-process GPU accounting); running with
+  `sudo` also gives access to `jtop`.
+- **Running `ros2top` itself in a container**: the container needs the host
+  PID namespace, plus the Docker socket for names and, on Jetson, the jtop
+  socket:
+
+  ```bash
+  docker run --rm -it --pid=host \
+    -v /var/run/docker.sock:/var/run/docker.sock \
+    -v /run/jtop.sock:/run/jtop.sock \
+    <image-with-ros2top> ros2top
+  ```
 
 ## Examples
 
@@ -141,17 +181,17 @@ ros2top --refresh 2
 
 ## How It Works
 
-1. **Node Discovery**: Two complementary sources are merged:
-   - _Auto-discovery_ (default): scans processes owned by the current user and
-     identifies ROS2 nodes by the `rmw`/`rcl` shared libraries every node
-     loads. The node name is derived best-effort from the process command line
-     (an explicit `__node:=` remap when present, otherwise the script or
-     executable name). `ros2 launch` orchestrators and the ROS2 CLI daemon are
-     excluded.
-   - _Registration API_: nodes that call `register_node()` provide an exact
-     name and PID plus extra metadata, and take precedence over discovery.
-2. **Resource Monitoring**: Uses `psutil` for CPU/RAM and `pynvml` for GPU metrics.
-3. **Display**: Curses-based terminal interface for real-time updates.
+1. **Node Discovery**: scans all host processes (including those inside
+   containers) and identifies ROS2 nodes by a `--ros-args` block, the
+   `rmw`/`rcl` shared libraries every node loads, or — when those libraries
+   can't be inspected — an ament executable path. The node name is derived
+   best-effort from the command line. `ros2 launch` orchestrators and the
+   ROS2 CLI daemon are excluded.
+2. **Container Identification**: reads `/proc/<pid>/cgroup` to find the
+   container and asks the Docker daemon for its name.
+3. **Resource Monitoring**: Uses `psutil` for CPU/RAM, NVML (desktop) or jtop
+   (Jetson) for GPU, and the host's sensors for temperatures.
+4. **Display**: [Textual](https://textual.textualize.io/) terminal UI.
 
 ## Troubleshooting
 
@@ -163,8 +203,9 @@ ros2top --refresh 2
 ### Nodes not showing up
 
 - Verify nodes are running: `ros2 node list`
-- Check node info: `ros2 node info /your_node`
-- Some nodes might not have detectable PIDs
+- Nodes in containers owned by root: run `ros2top` with `sudo` (see
+  [Docker / containers](#docker--containers))
+- Press `r` to force an immediate rescan
 
 ## Development
 
@@ -199,10 +240,12 @@ ros2top/
 │   ├── main.py             # CLI entry point
 │   ├── node_monitor.py     # Core monitoring logic
 │   ├── ros_discovery.py    # Auto-discovery of running ROS2 nodes
+│   ├── containers.py       # Container identification (cgroup + Docker API)
 │   ├── gpu_monitor.py      # GPU monitoring
 │   ├── ros2_utils.py       # ROS2 utilities
 │   └── tui/                # Textual terminal UI
 │       ├── app.py          # Textual App (node table, sorting, controls)
+│       ├── grouping.py     # Per-container grouping of nodes
 │       ├── widgets.py      # System-overview panel
 │       ├── kill_dialog.py  # Kill confirmation modal
 │       ├── format.py       # Formatting helpers
@@ -233,6 +276,13 @@ ros2top/
 MIT License - see [LICENSE](LICENSE) file for details.
 
 ## Changelog
+
+### Unreleased
+
+- Discover ROS2 nodes running inside Docker (and containerd/Podman/k8s)
+  containers, including root-owned ones.
+- New Container column and per-container grouped view (`v`).
+- Kill failures caused by missing permissions now suggest running with `sudo`.
 
 ### v1.0.0
 
@@ -278,9 +328,9 @@ MIT License - see [LICENSE](LICENSE) file for details.
 ## Node Detection
 
 `ros2top` **auto-discovers** running ROS2 nodes — no code changes or
-registration needed. It scans processes owned by the current user and
-identifies ROS2 nodes by the `rmw`/`rcl` shared libraries every node loads
-(works for both C++ `rclcpp` and Python `rclpy` nodes). Each row is named
+registration needed. It scans all host processes, including those inside
+containers, and identifies ROS2 nodes by the `rmw`/`rcl` shared libraries every
+node loads (works for both C++ `rclcpp` and Python `rclpy` nodes). Each row is named
 best-effort from the process command line (an explicit `__node:=` remap when
 present, otherwise the script or executable name). `ros2 launch` orchestrators
 and the ROS2 CLI daemon are excluded.
